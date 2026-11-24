@@ -8,7 +8,7 @@
 #include <termios.h>
 #include <unistd.h>
 
-enum { LINE_WIDTH = 40, CTRL_D = 4, CTRL_W = 23 };
+enum { LINE_WIDTH = 40, CTRL_D = 4, CTRL_W = 23, CTRL_Z = 26 };
 
 static struct termios original;
 
@@ -72,7 +72,22 @@ int main(void)
         if (input == CTRL_D && length == 0) {
             break;
         }
-        if (input == original.c_cc[VERASE] && input != disabled) {
+        if (input == CTRL_Z) {
+            if (tcsetattr(STDIN_FILENO, TCSANOW, &original) == -1) {
+                perror("tcsetattr");
+                result = EXIT_FAILURE;
+                break;
+            }
+            putchar('\n');
+            fflush(stdout);
+            if (raise(SIGTSTP) != 0 ||
+                tcsetattr(STDIN_FILENO, TCSANOW, &editing) == -1) {
+                perror("suspend");
+                result = EXIT_FAILURE;
+                break;
+            }
+            fwrite(line, 1, length, stdout);
+        } else if (input == original.c_cc[VERASE] && input != disabled) {
             if (length > 0) {
                 erase_to(&length, length - 1);
             }

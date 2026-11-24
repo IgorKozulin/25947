@@ -36,7 +36,30 @@ int main(int argc, char *argv[])
         }
     }
 
-    printf("Parent: cat has finished.\n");
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0
+    int result = WIFEXITED(status) && WEXITSTATUS(status) == 0
         ? EXIT_SUCCESS : EXIT_FAILURE;
+
+    printf("Parent: cat has finished.\n");
+    fflush(stdout);
+
+    pid_t second_child = fork();
+    if (second_child == -1) {
+        perror("fork");
+        return EXIT_FAILURE;
+    }
+    if (second_child == 0) {
+        printf("Second child: file output is complete.\n");
+        _exit(fflush(stdout) == EOF ? EXIT_FAILURE : EXIT_SUCCESS);
+    }
+
+    while (waitpid(second_child, &status, 0) == -1) {
+        if (errno != EINTR) {
+            perror("waitpid");
+            return EXIT_FAILURE;
+        }
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        return EXIT_FAILURE;
+    }
+    return result;
 }

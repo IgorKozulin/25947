@@ -70,7 +70,7 @@ static int list_path(const char *path)
     snprintf(group_id, sizeof(group_id), "%" PRIuMAX, (uintmax_t)info.st_gid);
 
     char size[32] = "";
-    if (S_ISREG(info.st_mode)) {
+    if (S_ISREG(info.st_mode) || S_ISDIR(info.st_mode)) {
         snprintf(size, sizeof(size), "%" PRIdMAX, (intmax_t)info.st_size);
     }
 
