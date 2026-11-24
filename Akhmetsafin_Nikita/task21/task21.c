@@ -90,5 +90,6 @@ int main(void)
             return EXIT_FAILURE;
         }
         ++count;
+        alarm(5);
     }
 }
