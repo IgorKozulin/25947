@@ -5,12 +5,28 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <termios.h>
 #include <unistd.h>
 
 enum { LINE_WIDTH = 40, CTRL_D = 4, CTRL_W = 23, CTRL_Z = 26 };
 
+struct Undo {
+    unsigned char line[LINE_WIDTH];
+    size_t length;
+    struct Undo *next;
+};
+
 static struct termios original;
+
+static void clear_undo(struct Undo **history)
+{
+    while (*history != NULL) {
+        struct Undo *previous = (*history)->next;
+        free(*history);
+        *history = previous;
+    }
+}
 
 static void restore_on_signal(int signal_number)
 {
@@ -65,6 +81,7 @@ int main(void)
 
     unsigned char line[LINE_WIDTH];
     size_t length = 0;
+    struct Undo *history = NULL;
     int input;
     int result = EXIT_SUCCESS;
 
@@ -72,21 +89,34 @@ int main(void)
         if (input == CTRL_D && length == 0) {
             break;
         }
+        int deleting = (input == original.c_cc[VERASE] && input != disabled) ||
+            (input == original.c_cc[VKILL] && input != disabled) ||
+            input == CTRL_W;
+        if (deleting && length > 0) {
+            struct Undo *saved = malloc(sizeof(*saved));
+            if (saved == NULL) {
+                perror("malloc");
+                result = EXIT_FAILURE;
+                break;
+            }
+            memcpy(saved->line, line, length);
+            saved->length = length;
+            saved->next = history;
+            history = saved;
+        }
+
         if (input == CTRL_Z) {
-            if (tcsetattr(STDIN_FILENO, TCSANOW, &original) == -1) {
-                perror("tcsetattr");
-                result = EXIT_FAILURE;
-                break;
+            if (history == NULL) {
+                putchar('\a');
+            } else {
+                struct Undo *saved = history;
+                history = saved->next;
+                erase_to(&length, 0);
+                memcpy(line, saved->line, saved->length);
+                length = saved->length;
+                fwrite(line, 1, length, stdout);
+                free(saved);
             }
-            putchar('\n');
-            fflush(stdout);
-            if (raise(SIGTSTP) != 0 ||
-                tcsetattr(STDIN_FILENO, TCSANOW, &editing) == -1) {
-                perror("suspend");
-                result = EXIT_FAILURE;
-                break;
-            }
-            fwrite(line, 1, length, stdout);
         } else if (input == original.c_cc[VERASE] && input != disabled) {
             if (length > 0) {
                 erase_to(&length, length - 1);
@@ -102,6 +132,7 @@ int main(void)
         } else if (!isprint(input)) {
             putchar('\a');
         } else {
+            clear_undo(&history);
             if (length == LINE_WIDTH) {
                 size_t start = word_start(line, length);
                 if (input != ' ' && start > 0 && start < length) {
@@ -129,6 +160,7 @@ int main(void)
         }
     }
 
+    clear_undo(&history);
     if (ferror(stdin)) {
         perror("stdin");
         result = EXIT_FAILURE;
