@@ -13,7 +13,6 @@
 #define SOCKET_PATH "./socket"
 #define MAX_CLIENTS 100
 
-// [ИЗМЕНЕНО] Добавлены константы режимов
 enum { MODE_NONE = 0, MODE_COUNT, MODE_FILE };
 
 static volatile sig_atomic_t keep_running = 1;
@@ -29,11 +28,10 @@ struct client {
     int active;
     char byte;
     struct aiocb cb;
-    // [ИЗМЕНЕНО] Новые поля для режимов и подсчёта
-    int mode;               // текущий режим (NONE/COUNT/FILE)
-    int char_count;         // счётчик символов для MODE_COUNT
-    char cmd_buf[64];       // буфер для накопления команды ("COUNT\n" / "FILE\n")
-    int cmd_len;            // сколько уже накоплено
+    int mode;
+    int char_count;
+    char cmd_buf[64];
+    int cmd_len;
 };
 
 static int arm_read(struct client *c) {
@@ -104,14 +102,12 @@ int main(void) {
                 close(new_fd);
                 continue;
             }
-
             int cflags = fcntl(new_fd, F_GETFL, 0);
             fcntl(new_fd, F_SETFL, cflags & ~O_NONBLOCK);
 
             clients[slot].fd = new_fd;
             clients[slot].id = next_id++;
             clients[slot].active = 1;
-            // [ИЗМЕНЕНО] Инициализация новых полей при подключении
             clients[slot].mode = MODE_NONE;
             clients[slot].char_count = 0;
             clients[slot].cmd_len = 0;
@@ -151,13 +147,10 @@ int main(void) {
             if (bytes_read > 0) {
                 char c = clients[i].byte;
 
-                // [ИЗМЕНЕНО] Вся логика обработки байта зависит от режима
                 if (clients[i].mode == MODE_NONE) {
-                    // [ИЗМЕНЕНО] Пока режим не выбран — собираем команду по байту
                     if (c == '\n' || clients[i].cmd_len >= (int)sizeof(clients[i].cmd_buf) - 1) {
                         clients[i].cmd_buf[clients[i].cmd_len] = '\0';
                         
-                        // [ИЗМЕНЕНО] Определяем режим по команде
                         if (strncmp(clients[i].cmd_buf, "COUNT", 5) == 0) {
                             clients[i].mode = MODE_COUNT;
                             char msg[64];
@@ -175,11 +168,9 @@ int main(void) {
                     }
                 } 
                 else if (clients[i].mode == MODE_COUNT) {
-                    // [ИЗМЕНЕНО] В режиме COUNT просто считаем символы (без \n)
                     if (c != '\n') clients[i].char_count++;
                 } 
                 else if (clients[i].mode == MODE_FILE) {
-                    // [ИЗМЕНЕНО] В режиме FILE выводим в верхнем регистре (как раньше)
                     char up = toupper((unsigned char)c);
                     write(STDOUT_FILENO, &up, 1);
                 }
@@ -192,7 +183,6 @@ int main(void) {
                 }
             } 
             else if (bytes_read == 0) {
-                // [ИЗМЕНЕНО] При отключении в режиме COUNT выводим итоговое число
                 if (clients[i].mode == MODE_COUNT) {
                     char buf[128];
                     int l = snprintf(buf, sizeof(buf),
