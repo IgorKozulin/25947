@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,7 +52,9 @@ static int print_uppercase(int fd)
 
     int result = EXIT_SUCCESS;
     int ch;
+    uintmax_t count = 0;
     while ((ch = getc(input)) != EOF) {
+        ++count;
         if (putchar(toupper(ch)) == EOF) {
             result = EXIT_FAILURE;
             break;
@@ -67,6 +70,12 @@ static int print_uppercase(int fd)
         result = EXIT_FAILURE;
     }
     fclose(input);
+    if (result == EXIT_SUCCESS &&
+        (printf("\nTotal characters: %" PRIuMAX "\n", count) < 0 ||
+         fflush(stdout) == EOF)) {
+        perror("stdout");
+        result = EXIT_FAILURE;
+    }
     return result;
 }
 
