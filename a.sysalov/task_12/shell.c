@@ -41,16 +41,6 @@ int main(void)
         if (result <= 0) return result == -1 ? 1 : 0;
         int count = parseline(line);
         if (count <= 0) continue;
-        int unsupported = infile || outfile || appfile;
-        for (int i = 0; i < count; i++) unsupported |= cmds[i].cmdflag;
-        if (unsupported) {
-            fprintf(stderr, "Pipes and redirection are not supported in this task.\n");
-            continue;
-        }
-        if (bkgrnd && !BACKGROUND_ENABLED) {
-            fprintf(stderr, "Background execution is supported in task 14.\n");
-            continue;
-        }
         for (int i = 0; i < count; i++) {
             if (strcmp(cmds[i].cmdargs[0], "exit") == 0) return 0;
             fflush(stdout);
@@ -63,10 +53,6 @@ int main(void)
                 execvp(cmds[i].cmdargs[0], cmds[i].cmdargs);
                 perror(cmds[i].cmdargs[0]);
                 _exit(127);
-            }
-            if (bkgrnd) {
-                printf("Background PID: %ld\n", (long)child);
-                fflush(stdout);
             } else {
                 while (waitpid(child, NULL, 0) == -1) {
                     if (errno != EINTR) {

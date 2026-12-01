@@ -57,7 +57,6 @@ int parseline(const char *line)
     struct Token tokens[MAXLINE];
     memset(cmds, 0, sizeof(struct command) * MAXCMDS);
     infile = outfile = appfile = NULL;
-    bkgrnd = 0;
     int count = tokenize(line, tokens);
     if (count == 0) return 0;
     if (count < 0) goto syntax_error;
@@ -68,28 +67,15 @@ int parseline(const char *line)
         if (type == 0) {
             if (arguments == MAXARGS - 1) goto syntax_error;
             cmds[command].cmdargs[arguments++] = tokens[i].text;
-        } else if (type == '<' || type == '>') {
-            if (++i == count || tokens[i].type != 0) goto syntax_error;
-            if (type == '<') {
-                if (infile || command != 0) goto syntax_error;
-                infile = tokens[i].text;
-            } else {
-                if (outfile || appfile) goto syntax_error;
-                if (tokens[i - 1].text[1] == '>') appfile = tokens[i].text;
-                else outfile = tokens[i].text;
-            }
-        } else if (type == '&') {
-            if (arguments == 0 || i != count - 1) goto syntax_error;
-            bkgrnd = 1;
-        } else if (type == ';' || type == '|') {
+        } 
+        else if 
+            (type == '&' || type == '|' 
+            || type == '<' || type == '>') goto syntax_error;
+        else if (type == ';') {
             if (arguments == 0) goto syntax_error;
-            if (type == ';' && i == count - 1) return command + 1;
+            if (i == count - 1) return command + 1;
             if (command == MAXCMDS - 1) goto syntax_error;
-            if (type == '|') {
-                if (outfile || appfile) goto syntax_error;
-                cmds[command].cmdflag |= OUTPIP;
-                cmds[command + 1].cmdflag |= INPIP;
-            }
+
             command++;
             arguments = 0;
         }
