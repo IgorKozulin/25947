@@ -1,126 +1,210 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <poll.h>
-#include <ctype.h>
-#include <signal.h>
-#include <errno.h>
+    #define _POSIX_C_SOURCE 200112L
 
-#define SOCK_PATH "./socket"
-#define MAX_CLIENTS 10
+    #include <ctype.h>
+    #include <errno.h>
+    #include <fcntl.h>
+    #include <poll.h>
+    #include <signal.h>
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <string.h>
+    #include <sys/socket.h>
+    #include <sys/un.h>
+    #include <unistd.h>
 
-/* Флаг для выхода из цикла по сигналу (для старых компиляторов без volatile sig_atomic_t) */
-static int stop_requested = 0;
+    #define MAX_CLIENTS 64
+    #define SOCKET_PATH "./socket"
+    #define MORSE_MARKER '\001'
 
-void sigint_handler(int sig) {
-    (void)sig;
-    stop_requested = 1;
-}
+    enum client_mode { UNKNOWN, TEXT, MORSE };
 
-int main(void) {
-    int server_fd, client_fd;
-    struct sockaddr_un addr;
-    struct pollfd fds[MAX_CLIENTS + 1];
-    int nfds = 1;
-    int i, j;
+    static volatile sig_atomic_t stopping;
 
-    /* Настройка сигнала для корректного выхода по Ctrl+C */
-    signal(SIGINT, sigint_handler);
-
-    server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (server_fd == -1) { perror("socket"); exit(1); }
-
-    unlink(SOCK_PATH);
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, SOCK_PATH, sizeof(addr.sun_path) - 1);
-
-    if (bind(server_fd, (struct sockaddr*)&addr, sizeof(addr)) == -1) {
-        perror("bind"); exit(1);
+    static void stop_server(int signal_number)
+    {
+        (void)signal_number;
+        stopping = 1;
     }
 
-    if (listen(server_fd, 10) == -1) {
-        perror("listen"); exit(1);
+    static int set_nonblocking(int fd)
+    {
+        int flags = fcntl(fd, F_GETFL, 0);
+
+        if (flags == -1)
+            return -1;
+
+        return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     }
 
-    printf("[СЕРВЕР] Запущен. Ожидание подключений на %s...\n", SOCK_PATH);
-    printf("[СЕРВЕР] Нажмите Ctrl+C для остановки.\n");
+    static int process_data(enum client_mode *mode,
+                            unsigned char *buffer, size_t length)
+    {
+        size_t start = 0;
+        size_t output_length = 0;
 
-    /* Инициализация pollfd */
-    fds[0].fd = server_fd;
-    fds[0].events = POLLIN;
-    for (i = 1; i <= MAX_CLIENTS; i++) {
-        fds[i].fd = -1;
-    }
-
-    while (!stop_requested) {
-        /* Ждем событий с таймаутом 1000 мс */
-        int ret = poll(fds, nfds, 1000);
-        if (ret == -1) {
-            if (errno == EINTR) continue; // Прерван сигналом
-            perror("poll"); break;
-        }
-        if (ret == 0) continue; // Таймаут
-
-        for (i = 0; i < nfds; i++) {
-            if (fds[i].fd == -1) continue;
-            if (!(fds[i].revents & POLLIN)) continue;
-
-            if (fds[i].fd == server_fd) {
-                /* Новый клиент */
-                client_fd = accept(server_fd, NULL, NULL);
-                if (client_fd == -1) { perror("accept"); continue; }
-
-                /* Ищем свободный слот */
-                int added = 0;
-                for (j = 1; j <= MAX_CLIENTS; j++) {
-                    if (fds[j].fd == -1) {
-                        fds[j].fd = client_fd;
-                        fds[j].events = POLLIN;
-                        if (j >= nfds) nfds = j + 1;
-                        added = 1;
-                        printf("[СЕРВЕР] Новый клиент подключен (fd=%d).\n", client_fd);
-                        break;
-                    }
-                }
-                if (!added) {
-                    printf("[СЕРВЕР] Слишком много клиентов, отклонен.\n");
-                    close(client_fd);
-                }
+        if (*mode == UNKNOWN) {
+            if (buffer[0] == MORSE_MARKER) {
+                *mode = MORSE;
+                start = 1;
             } else {
-                /* Данные от клиента */
-                char buffer[1024];
-                ssize_t n = read(fds[i].fd, buffer, sizeof(buffer) - 1);
-                
-                if (n > 0) {
-                    buffer[n] = '\0';
-                    for (j = 0; j < n; j++)
-                        buffer[j] = toupper((unsigned char)buffer[j]);
-                    printf("[Клиент %d]: %s", fds[i].fd, buffer);
-                    fflush(stdout);
-                } else {
-                    /* Отключение или ошибка */
-                    if (n == 0 || (n == -1 && errno != EINTR)) {
-                        printf("[СЕРВЕР] Клиент %d отключился.\n", fds[i].fd);
-                        close(fds[i].fd);
-                        fds[i].fd = -1;
-                        
-                        /* Оптимизация nfds (необязательно, но полезно) */
-                        while (nfds > 1 && fds[nfds - 1].fd == -1) nfds--;
-                    }
-                }
+                *mode = TEXT;
             }
         }
+
+        for (size_t i = start; i < length; ++i) {
+            unsigned char c = buffer[i];
+
+            if (*mode == TEXT)
+                buffer[output_length++] = (unsigned char)toupper(c);
+            else if (c == '.')
+                buffer[output_length++] = '\a';
+        }
+
+        if (output_length > 0 &&
+            (fwrite(buffer, 1, output_length, stdout) != output_length ||
+            fflush(stdout) == EOF))
+            return -1;
+
+        return 0;
     }
 
-    printf("\n[СЕРВЕР] Завершение работы.\n");
-    for (i = 0; i < nfds; i++) {
-        if (fds[i].fd != -1) close(fds[i].fd);
+    int main(void)
+    {
+        struct sigaction action = {0};
+        action.sa_handler = stop_server;
+        sigemptyset(&action.sa_mask);
+
+        if (sigaction(SIGINT, &action, NULL) == -1 ||
+            sigaction(SIGTERM, &action, NULL) == -1 ||
+            signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+            perror("signal setup");
+            return EXIT_FAILURE;
+        }
+
+        int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (listener == -1) {
+            perror("socket");
+            return EXIT_FAILURE;
+        }
+
+        struct sockaddr_un address = {0};
+        address.sun_family = AF_UNIX;
+        memcpy(address.sun_path, SOCKET_PATH, sizeof(SOCKET_PATH));
+
+        if (bind(listener, (struct sockaddr *)&address, sizeof(address)) == -1) {
+            perror("bind");
+            close(listener);
+            return EXIT_FAILURE;
+        }
+
+        if (set_nonblocking(listener) == -1 ||
+            listen(listener, MAX_CLIENTS) == -1) {
+            perror("listener setup");
+            close(listener);
+            unlink(SOCKET_PATH);
+            return EXIT_FAILURE;
+        }
+
+        struct pollfd fds[MAX_CLIENTS + 1];
+        enum client_mode modes[MAX_CLIENTS + 1];
+
+        fds[0] = (struct pollfd){listener, POLLIN, 0};
+        for (int i = 1; i <= MAX_CLIENTS; ++i)
+            fds[i] = (struct pollfd){-1, POLLIN, 0};
+
+        fprintf(stderr, "Listening on %s. Ctrl+C to stop.\n", SOCKET_PATH);
+
+        int result = EXIT_SUCCESS;
+
+        while (!stopping) {
+            int ready = poll(fds, MAX_CLIENTS + 1, 1000);
+
+            if (ready == -1) {
+                if (errno == EINTR)
+                    continue;
+                perror("poll");
+                result = EXIT_FAILURE;
+                break;
+            }
+
+            if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                fputs("Listening socket failed.\n", stderr);
+                result = EXIT_FAILURE;
+                break;
+            }
+
+            for (int i = 1; i <= MAX_CLIENTS; ++i) {
+                short events = fds[i].revents;
+                if (fds[i].fd == -1 || events == 0)
+                    continue;
+
+                if (!(events & POLLNVAL) &&
+                    (events & (POLLIN | POLLHUP | POLLERR))) {
+                    unsigned char buffer[4096];
+                    ssize_t length = read(fds[i].fd, buffer, sizeof(buffer));
+
+                    if (length > 0) {
+                        if (process_data(&modes[i], buffer, (size_t)length) == -1) {
+                            perror("stdout");
+                            result = EXIT_FAILURE;
+                            stopping = 1;
+                            break;
+                        }
+                        continue;
+                    }
+
+                    if (length == -1) {
+                        if (errno == EINTR)
+                            continue;
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                            if (!(events & (POLLHUP | POLLERR)))
+                                continue;
+                        } else {
+                            perror("read");
+                        }
+                    }
+                }
+
+                close(fds[i].fd);
+                fds[i].fd = -1;
+            }
+
+            if (stopping || !(fds[0].revents & POLLIN))
+                continue;
+
+            int fd = accept(listener, NULL, NULL);
+
+            if (fd == -1) {
+                if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
+                    perror("accept");
+                continue;
+            }
+
+            int slot = 1;
+            while (slot <= MAX_CLIENTS && fds[slot].fd != -1)
+                ++slot;
+
+            if (slot > MAX_CLIENTS) {
+                fputs("Too many clients.\n", stderr);
+                close(fd);
+            } else if (set_nonblocking(fd) == -1) {
+                perror("fcntl");
+                close(fd);
+            } else {
+                fds[slot] = (struct pollfd){fd, POLLIN, 0};
+                modes[slot] = UNKNOWN;
+            }
+        }
+
+        for (int i = 0; i <= MAX_CLIENTS; ++i) {
+            if (fds[i].fd != -1)
+                close(fds[i].fd);
+        }
+
+        if (unlink(SOCKET_PATH) == -1) {
+            perror("unlink");
+            result = EXIT_FAILURE;
+        }
+
+        return result;
     }
-    close(server_fd);
-    unlink(SOCK_PATH);
-    return 0;
-}
