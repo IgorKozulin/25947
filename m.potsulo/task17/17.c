@@ -1,4 +1,3 @@
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,24 +5,27 @@
 #include <termios.h>
 #include <ctype.h>
 #include <signal.h>
+#include <poll.h>
 
 #define MAX_LEN 4096
 #define WIDTH 40
 
 struct termios original_term;
 char buffer[MAX_LEN];
-int pos = 0;
+int pos = 0;                
+int cursor = 0;              
+int insert_mode = 1;        
+int cursor_row = 0;
+int row_at[MAX_LEN], col_at[MAX_LEN];
 int lines = 1;
 int erase_char;
 int kill_char;
 
-/* Restore terminal settings */
 void disable_raw_mode()
 {
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &original_term);
 }
 
-/* Enable raw mode */
 void enable_raw_mode()
 {
     struct termios raw;
@@ -51,7 +53,6 @@ void enable_raw_mode()
     }
 }
 
-/* Redraw current line with word wrapping */
 void redraw()
 {
     int i = 0;
@@ -60,13 +61,11 @@ void redraw()
     int word_len;
     int j;
 
-    /* Move to the beginning of the edited area */
     printf("\r");
 
-    for (j = 1; j < lines; j++)
+    for (j = 0; j < cursor_row; j++)
         printf("\033[A\r");
 
-    /* Clear all previously displayed lines */
     for (j = 0; j < lines; j++)
     {
         printf("\033[2K");
@@ -90,6 +89,8 @@ void redraw()
                 new_lines++;
             }
 
+            row_at[i] = new_lines - 1;
+            col_at[i] = col;
             putchar(' ');
             col++;
             i++;
@@ -118,6 +119,8 @@ void redraw()
                     new_lines++;
                 }
 
+                row_at[i + j] = new_lines - 1;
+                col_at[i + j] = col;
                 putchar(buffer[i + j]);
                 col++;
             }
@@ -126,11 +129,69 @@ void redraw()
         }
     }
 
+    row_at[pos] = new_lines - 1;
+    col_at[pos] = col;
     lines = new_lines;
+    cursor_row = row_at[cursor];
+    printf("\r");
+    if (lines - 1 > cursor_row)
+        printf("\033[%dA", lines - 1 - cursor_row);
+    if (col_at[cursor] > 0)
+        printf("\033[%dC", col_at[cursor]);
     fflush(stdout);
 }
 
-/* Main program */
+void move_vertical(int direction)
+{
+    int target = row_at[cursor] + direction;
+    int best = -1, distance = WIDTH + 1, i, d;
+    for (i = 0; i <= pos; i++)
+    {
+        if (row_at[i] != target)
+            continue;
+        d = abs(col_at[i] - col_at[cursor]);
+        if (d < distance)
+        {
+            distance = d;
+            best = i;
+        }
+    }
+    if (best >= 0)
+        cursor = best;
+}
+
+int read_key_byte(unsigned char *c)
+{
+    struct pollfd p;
+    p.fd = STDIN_FILENO;
+    p.events = POLLIN;
+    return poll(&p, 1, 150) > 0 && read(STDIN_FILENO, c, 1) == 1;
+}
+
+void special_key(void)
+{
+    unsigned char a, b;
+    if (!read_key_byte(&a) || (a != '[' && a != 'O') || !read_key_byte(&b))
+    {
+        putchar('\a');
+        fflush(stdout);
+        return;
+    }
+    if (b == 'D' && cursor > 0)
+        cursor--;
+    else if (b == 'C' && cursor < pos)
+        cursor++;
+    else if (b == 'A')
+        move_vertical(-1);
+    else if (b == 'B')
+        move_vertical(1);
+    else if (a == '[' && b == '2' && read_key_byte(&b) && b == '~')
+        insert_mode = !insert_mode;
+    else
+        putchar('\a');
+    redraw();
+}
+
 int main()
 {
     unsigned char c;
@@ -138,8 +199,7 @@ int main()
 
     enable_raw_mode();
 
-    printf("> ");
-    fflush(stdout);
+    redraw();
 
     while (1)
     {
@@ -154,8 +214,9 @@ int main()
             break;
         }
 
-        /* Ctrl+D: exit only at beginning of line */
-        if (c == 4)
+        if (c == 27)
+            special_key();
+        else if (c == 4)
         {
             if (pos == 0)
                 break;
@@ -164,13 +225,13 @@ int main()
             fflush(stdout);
         }
 
-        /* ERASE: delete last character */
         else if (c == erase_char || c == 127 || c == 8)
         {
-            if (pos > 0)
+            if (cursor > 0)
             {
+                memmove(buffer + cursor - 1, buffer + cursor, pos - cursor + 1);
+                cursor--;
                 pos--;
-                buffer[pos] = '\0';
                 redraw();
             }
             else
@@ -180,45 +241,55 @@ int main()
             }
         }
 
-        /* KILL: delete entire current line */
         else if (c == kill_char)
         {
             pos = 0;
+            cursor = 0;
             buffer[0] = '\0';
             redraw();
         }
 
-        /* Ctrl+W: delete last word and spaces */
         else if (c == 23)
         {
-            while (pos > 0 && buffer[pos - 1] == ' ')
-                pos--;
+            int end = cursor;
+            while (cursor > 0 && buffer[cursor - 1] == ' ')
+                cursor--;
 
-            while (pos > 0 && buffer[pos - 1] != ' ')
-                pos--;
+            while (cursor > 0 && buffer[cursor - 1] != ' ')
+                cursor--;
 
-            buffer[pos] = '\0';
+            memmove(buffer + cursor, buffer + end, pos - end + 1);
+            pos -= end - cursor;
             redraw();
         }
 
-        /* Enter: start a new line */
         else if (c == '\n' || c == '\r')
         {
-            printf("\n> ");
+            cursor = pos;
+            redraw();
+            printf("\n");
             fflush(stdout);
 
             pos = 0;
+            cursor = 0;
             buffer[0] = '\0';
             lines = 1;
+            cursor_row = 0;
+            redraw();
         }
 
-        /* Printable characters */
         else if (isprint(c))
         {
-            if (pos < MAX_LEN - 1)
+            if (!insert_mode && cursor < pos)
             {
-                buffer[pos++] = c;
-                buffer[pos] = '\0';
+                buffer[cursor++] = c;
+                redraw();
+            }
+            else if (pos < MAX_LEN - 1)
+            {
+                memmove(buffer + cursor + 1, buffer + cursor, pos - cursor + 1);
+                buffer[cursor++] = c;
+                pos++;
                 redraw();
             }
             else
@@ -228,7 +299,6 @@ int main()
             }
         }
 
-        /* Other control characters: bell */
         else
         {
             putchar('\a');
@@ -236,6 +306,8 @@ int main()
         }
     }
 
+    cursor = pos;
+    redraw();
     printf("\nExiting...\n");
 
     return 0;

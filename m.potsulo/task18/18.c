@@ -11,7 +11,6 @@
 #include <string.h>
 #include <libgen.h>
 
-/* Get file type and permissions */
 void get_permissions(mode_t mode, char *permissions)
 {
     permissions[0] = S_ISDIR(mode) ? 'd' :
@@ -48,7 +47,6 @@ int main(int argc, char *argv[])
     time_t now;
     int i;
 
-    /* Check arguments */
     if (argc < 2)
     {
         fprintf(stderr, "Usage: %s <file> [files...]\n", argv[0]);
@@ -57,31 +55,26 @@ int main(int argc, char *argv[])
 
     now = time(NULL);
 
-    /* Process each argument */
     for (i = 1; i < argc; i++)
     {
-        /* Get file information */
+
         if (lstat(argv[i], &st) == -1)
         {
             perror(argv[i]);
             continue;
         }
 
-        /* Get file permissions */
         get_permissions(st.st_mode, permissions);
 
-        /* Get owner and group */
         pw = getpwuid(st.st_uid);
         gr = getgrgid(st.st_gid);
 
-        /* Get file size */
-        if (S_ISREG(st.st_mode))
+        if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))
             snprintf(size, sizeof(size), "%lld",
                      (long long)st.st_size);
         else
             size[0] = '\0';
 
-        /* Format modification date */
         if (localtime(&st.st_mtime) == NULL)
         {
             strcpy(date, "?");
@@ -98,7 +91,6 @@ int main(int argc, char *argv[])
                      "%b %e %H:%M", localtime(&st.st_mtime));
         }
 
-        /* Get filename without path */
         path_copy = strdup(argv[i]);
 
         if (path_copy == NULL)
@@ -109,7 +101,6 @@ int main(int argc, char *argv[])
 
         filename = basename(path_copy);
 
-        /* Print file information */
         printf("%-10s %4lu %-10s %-10s %10s %-12s %s\n",
                permissions,
                (unsigned long)st.st_nlink,
