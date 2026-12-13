@@ -76,6 +76,8 @@ int main()
     struct sigaction sa;
     struct timespec delay = {0, 10000000L};
 
+    FILE *file;
+
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = stop_server;
     sigemptyset(&sa.sa_mask);
@@ -130,7 +132,19 @@ int main()
         return 1;
     }
 
+    file = fopen("output.txt", "a");
+
+    if (file == NULL)
+    {
+        perror("fopen");
+        close(server_fd);
+        unlink(SOCKET_PATH);
+        return 1;
+    }
+
     printf("[SERVER] AIO server started on %s\n", SOCKET_PATH);
+    printf("[SERVER] Client 1: beep for every dot.\n");
+    printf("[SERVER] Client 2: lowercase and save to file.\n");
     printf("[SERVER] Press Ctrl+C to stop.\n");
     fflush(stdout);
 
@@ -214,11 +228,14 @@ int main()
 
             err = aio_error(&c->cb);
 
-            if (err == EINPROGRESS || err == EAGAIN)
+            if (err == EINPROGRESS)
                 continue;
 
             n = aio_return(&c->cb);
             c->active = 0;
+
+            if (err == EAGAIN || err == EINTR)
+                continue;
 
             if (err != 0 || n < 0)
             {
@@ -243,9 +260,35 @@ int main()
                 continue;
             }
 
-            c->byte = toupper((unsigned char)c->byte);
+            if (c->id == 1)
+            {
+                write(STDOUT_FILENO, &c->byte, 1);
 
-            write(STDOUT_FILENO, &c->byte, 1);
+                if (c->byte == '.')
+                {
+                    write(STDOUT_FILENO, "\a", 1);
+                }
+            }
+            else if (c->id == 2)
+            {
+                c->byte = tolower((unsigned char)c->byte);
+
+                write(STDOUT_FILENO, &c->byte, 1);
+
+                if (fputc((unsigned char)c->byte, file) == EOF ||
+                    fflush(file) == EOF)
+                {
+                    perror("output.txt");
+                    keep_running = 0;
+                    break;
+                }
+            }
+            else
+            {
+                c->byte = toupper((unsigned char)c->byte);
+
+                write(STDOUT_FILENO, &c->byte, 1);
+            }
 
             if (arm_read(c) == -1)
             {
@@ -283,6 +326,7 @@ int main()
         close_client(c);
     }
 
+    fclose(file);
     close(server_fd);
     unlink(SOCKET_PATH);
 

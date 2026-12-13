@@ -4,7 +4,6 @@
 #include <string.h>
 #include <errno.h>
 #include <signal.h>
-#include <time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -32,24 +31,13 @@ int write_all(int fd, const char *buffer, size_t len)
     return 0;
 }
 
-int main(int argc, char *argv[])
+int main()
 {
     int client_fd;
-    int i;
 
     struct sockaddr_un addr;
-    struct timespec delay = {0, 500000000L};
 
     char buffer[BUFFER_SIZE];
-
-    const char *name = argc > 1 ? argv[1] : "client";
-
-    const char *messages[] =
-    {
-        "hello from client\n",
-        "this is a test message\n",
-        "asynchronous io is awesome\n"
-    };
 
     signal(SIGPIPE, SIG_IGN);
 
@@ -74,11 +62,15 @@ int main(int argc, char *argv[])
     }
 
     printf("[CLIENT] Connected to server.\n");
+    printf("[CLIENT] Enter messages. Ctrl+D to exit.\n");
 
-    for (i = 0; i < 3; i++)
+    while (1)
     {
-        snprintf(buffer, sizeof(buffer),
-                 "[%s] %s", name, messages[i]);
+        printf("> ");
+        fflush(stdout);
+
+        if (fgets(buffer, sizeof(buffer), stdin) == NULL)
+            break;
 
         if (write_all(client_fd, buffer, strlen(buffer)) == -1)
         {
@@ -86,16 +78,11 @@ int main(int argc, char *argv[])
             close(client_fd);
             return 1;
         }
-
-        printf("[CLIENT] Sent: %s", buffer);
-        fflush(stdout);
-
-        nanosleep(&delay, NULL);
     }
 
     close(client_fd);
 
-    printf("[CLIENT] Disconnected.\n");
+    printf("\n[CLIENT] Disconnected.\n");
 
     return 0;
 }
